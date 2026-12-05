@@ -1,0 +1,94 @@
+name: ESPHome build check
+
+# Builds the esphome-tesla-ble firmware against this fork's idf6-psa branch.
+# Runs on each push to this branch. Each run builds the latest idf6-psa commit,
+# so re-run it from the Actions tab after idf6-psa changes.
+on:
+  push:
+    branches: [esphome-build-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: esphome-build-check
+  cancel-in-progress: true
+
+env:
+  LIBRARY_REPO: https://github.com/${{ github.repository }}.git
+  LIBRARY_BRANCH: idf6-psa
+
+jobs:
+  build:
+    name: ${{ matrix.file }} (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - tesla-ble-esp32-generic.yml
+          - tesla-ble-m5stack-atoms3.yml
+          - tesla-ble-m5stack-nanoc6.yml
+        idf: ["5.5.6"]
+        include:
+          # Oldest ESP-IDF 5.3 release on ESPHome's framework mirror.
+          - file: tesla-ble-esp32-generic.yml
+            idf: "5.3.3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: yoziru/esphome-tesla-ble
+
+      - name: Point tesla-ble at the idf6-psa branch
+        run: |
+          sha=$(git ls-remote "$LIBRARY_REPO" "refs/heads/$LIBRARY_BRANCH" | cut -f1)
+          test -n "$sha"
+          sed -i -E \
+            -e "s#^( +source: ).*/tesla-ble\.git\$#\1$LIBRARY_REPO#" \
+            -e "s#^( +ref: ).*\$#\1$sha#" \
+            packages/board.yml
+          has() { awk -v k="$1" -v v="$2" '$1 == k && $2 == v && NF == 2 { f = 1 } END { exit !f }' packages/board.yml; }
+          has source: "$LIBRARY_REPO"
+          has ref: "$sha"
+          # The matrix ESP-IDF version only applies if board.yml reads it.
+          grep -qF 'version: ${esp_idf_version}' packages/board.yml
+          {
+            echo "tesla-ble: $LIBRARY_BRANCH at \`$sha\`"
+            echo
+            echo "esphome-tesla-ble: main at \`$(git rev-parse HEAD)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mock secrets.yaml from example
+        run: cp secrets.yaml.example secrets.yaml
+
+      - name: Get ESPHome version
+        id: esphome
+        run: echo "version=$(grep esphome requirements.txt | cut -d'=' -f3)" >> "$GITHUB_OUTPUT"
+
+      - name: Build firmware
+        uses: esphome/build-action@ae5408cdbc4f70692bf8e345c4982bca05a93667 # v8.1.0
+        with:
+          yaml-file: ${{ matrix.file }}
+          version: ${{ steps.esphome.outputs.version }}
+          substitutions: |
+            esp_idf_version=${{ matrix.idf }}
+
+      - name: Show ESP-IDF version and Mbed TLS settings
+        if: always()
+        env:
+          IDF: ${{ matrix.idf }}
+        run: |
+          sdkconfig=$(find .esphome/build -maxdepth 2 -type f -name 'sdkconfig*' ! -name '*.old' 2>/dev/null | head -1 || true)
+          if [ -z "$sdkconfig" ]; then
+            echo "No sdkconfig found under .esphome/build."
+            exit 0
+          fi
+          if ! grep -m1 'ESP-IDF' "$sdkconfig" | grep -qF " $IDF "; then
+            echo "::warning::sdkconfig does not name ESP-IDF $IDF"
+          fi
+          {
+            echo '```'
+            grep -m1 'ESP-IDF' "$sdkconfig" || true
+            grep -E '^(# )?CONFIG_MBEDTLS_(PSA|THREADING)' "$sdkconfig" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
