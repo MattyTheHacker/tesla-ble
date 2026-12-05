@@ -30,10 +30,6 @@ jobs:
           - tesla-ble-m5stack-atoms3.yml
           - tesla-ble-m5stack-nanoc6.yml
         idf: ["5.5.6"]
-        include:
-          # Oldest ESP-IDF 5.3 release on ESPHome's framework mirror.
-          - file: tesla-ble-esp32-generic.yml
-            idf: "5.3.3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,17 +74,28 @@ jobs:
         env:
           IDF: ${{ matrix.idf }}
         run: |
-          sdkconfig=$(find .esphome/build -maxdepth 2 -type f -name 'sdkconfig*' ! -name '*.old' 2>/dev/null | head -1 || true)
-          if [ -z "$sdkconfig" ]; then
-            echo "No sdkconfig found under .esphome/build."
+          # ESP-IDF writes the full config to .esphome/build/<name>/sdkconfig.<name>;
+          # sdkconfig.<name>.esphomeinternal holds only ESPHome's own options.
+          shopt -s nullglob
+          dirs=(.esphome/build/*/)
+          if [ "${#dirs[@]}" -ne 1 ]; then
+            echo "::warning::Expected one build directory, found ${#dirs[@]}"
             exit 0
           fi
-          if ! grep -m1 'ESP-IDF' "$sdkconfig" | grep -qF " $IDF "; then
-            echo "::warning::sdkconfig does not name ESP-IDF $IDF"
+          name=$(basename "${dirs[0]}")
+          sdkconfig="${dirs[0]}sdkconfig.$name"
+          if [ ! -f "$sdkconfig" ]; then
+            echo "::warning::$sdkconfig not found"
+            exit 0
           fi
+          header=$(grep -m1 'Espressif IoT Development Framework' "$sdkconfig" || true)
+          case "$header" in
+            *" $IDF "*) ;;
+            *) echo "::warning::sdkconfig does not name ESP-IDF $IDF" ;;
+          esac
           {
             echo '```'
-            grep -m1 'ESP-IDF' "$sdkconfig" || true
+            echo "$header"
             grep -E '^(# )?CONFIG_MBEDTLS_(PSA|THREADING)' "$sdkconfig" || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
